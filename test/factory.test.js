@@ -30,6 +30,27 @@ before(async () => {
           mcp: require('..'),
         },
         globals: false,
+        policies: {
+          'mcp/handle': 'factory-authenticate',
+          moduleDefinitions: {
+            async 'factory-authenticate'(req, res, next) {
+              const token = (req.headers.authorization || '').replace(
+                'Bearer ',
+                '',
+              )
+              if (
+                !['a', 'b', 'scope-less'].includes(token) ||
+                (token === 'b' && revoked)
+              )
+                throw new Error('private token error')
+              req.mcp = {
+                subject: token,
+                scopes: token === 'scope-less' ? [] : ['read'],
+              }
+              next()
+            },
+          },
+        },
         security: { csrf: true },
         session: { secret: 'disposable-local-factory-fixture-secret-1234' },
         routes: {
@@ -37,7 +58,13 @@ before(async () => {
         },
         http: {
           middleware: {
-            order: ['cookieParser', 'session', 'fixtureMcp', 'bodyParser', 'router'],
+            order: [
+              'cookieParser',
+              'session',
+              'fixtureMcp',
+              'bodyParser',
+              'router',
+            ],
             fixtureMcp(req, res, next) {
               if (req.url.split('?')[0] === '/mcp')
                 return app.hooks.mcp.handle(req, res)
@@ -56,21 +83,6 @@ before(async () => {
             challenge:
               'Bearer resource_metadata="https://trusted.example/metadata"',
           }),
-          authenticate: async (req) => {
-            const token = (req.headers.authorization || '').replace(
-              'Bearer ',
-              '',
-            )
-            if (
-              !['a', 'b', 'scope-less'].includes(token) ||
-              (token === 'b' && revoked)
-            )
-              throw new Error('private token error')
-            return {
-              subject: token,
-              scopes: token === 'scope-less' ? [] : ['read'],
-            }
-          },
           async createServer({ principal, McpServer }) {
             factoryCalls++
             const server = new McpServer({ name: 'fixture-rich', version: '1' })

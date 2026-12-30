@@ -22,7 +22,7 @@ Requires Node.js 22.12+ and Sails 1.5.x. The tests use Sails 1.5.18.
 
 Create `config/mcp.js` to configure an authenticated endpoint, choose an
 explicit Actions2 allowlist or an app-owned factory, and enable it only after
-your app's credential verification and authorization are ready.
+your app's credential verification and authorization are ready. Name your MCP authentication policy in your existing `config/policies.js` under `'mcp/handle'`; it sets the verified `req.mcp` principal.
 
 - [Overview](docs/index.md)
 - [Getting started](docs/getting-started.md)

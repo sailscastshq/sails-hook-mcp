@@ -15,6 +15,7 @@ test('installing the hook is disabled with an empty allowlist', () => {
 })
 for (const [label, change] of [
   ['wildcard action', { action: 'records/*' }],
+  ['reserved transport identity', { action: 'mcp/handle' }],
   ['case folding', { action: 'Records/list' }],
   ['path traversal', { action: '../list' }],
   ['effect omission', { effect: undefined }],
@@ -68,14 +69,12 @@ test('enabled endpoint rejects absent authenticators, wildcard hosts and nonexac
   const configured = {
     ...defaults,
     enabled: true,
-    authenticate() {},
-    prepareRequest() {},
     allowedHosts: ['app.example'],
     allowedOrigins: [],
   }
   for (const override of [
-    { authenticate: undefined },
-    { prepareRequest: undefined },
+    { authenticate() {} },
+    { prepareRequest() {} },
     { allowedHosts: ['*'] },
     { allowedOrigins: ['https://app.example/path'] },
     { timeoutMs: 0 },
@@ -89,7 +88,6 @@ test('custom factory mode is explicit, mutually exclusive and does not require v
     enabled: true,
     mount: 'middleware',
     createServer() {},
-    authenticate() {},
     getRequestPolicy: () => ({
       allowedHosts: ['app.example'],
       allowedOrigins: [],
@@ -107,5 +105,26 @@ test('custom factory mode is explicit, mutually exclusive and does not require v
   assert.throws(
     () => normalize({ ...config, getRequestPolicy: 'invalid' }),
     /must be a function/,
+  )
+})
+
+test('action-map derives tool names and refuses source-action overrides', () => {
+  const entries = normalize({
+    ...defaults,
+    tools: { 'records/read': { effect: 'read', scopes: ['read'] } },
+  })
+  assert.equal(entries[0].name, 'records_read')
+  assert.equal(entries[0].action, 'records/read')
+  assert.throws(() =>
+    normalize({
+      ...defaults,
+      tools: {
+        'records/read': {
+          action: 'records/write',
+          effect: 'read',
+          scopes: ['read'],
+        },
+      },
+    }),
   )
 })

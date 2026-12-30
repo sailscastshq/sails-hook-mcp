@@ -34,7 +34,7 @@ before(async () => {
           mcp: require('..'),
         },
         globals: false,
-        policies: { '*': 'owned' },
+        policies: { '*': 'owned', 'mcp/handle': 'is-mcp-authenticated' },
         security: { csrf: true },
         routes: {
           'POST /browser-write': (req, res) => res.json({ ok: true }),
@@ -44,36 +44,18 @@ before(async () => {
           enabled: true,
           allowedHosts: ['127.0.0.1'],
           allowedOrigins: ['https://trusted.example'],
-          tools: [
-            tool,
-            {
+          tools: {
+            'read-record': {
+              name: 'read_record',
+              effect: 'read',
+              scopes: ['records:read'],
+            },
+            'update-record': {
               name: 'update_record',
-              action: 'update-record',
               effect: 'write',
               allowWrite: true,
               scopes: ['records:write'],
             },
-          ],
-          authenticate: async (req) => {
-            const token = (req.headers.authorization || '').replace(
-              'Bearer ',
-              '',
-            )
-            if (!['a', 'b', 'denied', 'scope-less', 'writer'].includes(token))
-              throw new Error('secret token detail')
-            return {
-              subject: token,
-              scopes:
-                token === 'scope-less'
-                  ? []
-                  : token === 'writer'
-                    ? ['records:write']
-                    : ['records:read'],
-            }
-          },
-          prepareRequest: async (req, res, principal) => {
-            req.owner = principal.subject
-            req.denied = principal.subject === 'denied'
           },
         },
       },
@@ -110,6 +92,12 @@ async function using(token, fn, options) {
 function parsed(result) {
   return JSON.parse(result.content[0].text)
 }
+test('native policy mapping is registered without exposing a transport action or blueprint', async () => {
+  assert.deepEqual(app.config.policies['mcp/handle'], ['is-mcp-authenticated'])
+  assert.equal(typeof app._actionMiddleware['mcp/handle'][0], 'function')
+  assert.equal(app._actions['mcp/handle'], undefined)
+  assert.equal((await fetch(base + '/mcp/handle')).status, 404)
+})
 test('ordinary browser write still requires CSRF', async () => {
   assert.equal(app.config.security.csrf, true)
   const res = await fetch(base + '/browser-write', { method: 'POST' })
@@ -391,14 +379,13 @@ test('action concurrency is bounded and timeout aborts its signal', async () => 
   }
 })
 test('stalled authentication times out and releases HTTP capacity', async () => {
-  const authenticate = app.config.mcp.authenticate
   const timeout = app.config.mcp.timeoutMs
   const max = app.config.mcp.maxConcurrentRequests
   app.config.mcp.timeoutMs = 50
   app.config.mcp.maxConcurrentRequests = 1
   let observedSignal
-  app.config.mcp.authenticate = async (req, { signal }) => {
-    observedSignal = signal
+  app.config.fixture.authOverride = async (req) => {
+    observedSignal = req.mcpSignal
     return new Promise(() => {})
   }
   try {
@@ -414,7 +401,7 @@ test('stalled authentication times out and releases HTTP capacity', async () => 
     )
     assert.equal(observedSignal.aborted, true)
   } finally {
-    app.config.mcp.authenticate = authenticate
+    delete app.config.fixture.authOverride
     app.config.mcp.timeoutMs = timeout
     app.config.mcp.maxConcurrentRequests = max
   }
@@ -472,10 +459,10 @@ test('client disconnect aborts the action signal', async () => {
     await new Promise((resolve) => setImmediate(resolve))
   }
 })
-test('adapter rejection fails closed before action policies or execution', async () => {
-  const prepareRequest = app.config.mcp.prepareRequest
+test('named authentication policy rejection fails closed before action policies or execution', async () => {
   const executions = app.config.fixture.executions
-  app.config.mcp.prepareRequest = () => {
+  app.config.fixture.authOverride = (req) => {
+    if (!req.__sailsMcpInvocation) return
     throw new Error('private adapter error')
   }
   try {
@@ -489,16 +476,17 @@ test('adapter rejection fails closed before action policies or execution', async
     })
     assert.equal(app.config.fixture.executions, executions)
   } finally {
-    app.config.mcp.prepareRequest = prepareRequest
+    delete app.config.fixture.authOverride
   }
 })
-test('adapter-owned denial response stops all action execution', async () => {
-  const prepareRequest = app.config.mcp.prepareRequest
+test('named authentication policy denial response stops all action execution', async () => {
   const executions = app.config.fixture.executions
   const policies = app.config.fixture.policies
-  app.config.mcp.prepareRequest = (req, res) => {
+  app.config.fixture.authOverride = (req, res) => {
+    if (!req.__sailsMcpInvocation) return
     req.owner = 'a'
-    return res.status(403).json({ detail: 'private adapter denial' })
+    res.status(403).json({ detail: 'private adapter denial' })
+    return false
   }
   try {
     await using('a', async (c) => {
@@ -511,8 +499,29 @@ test('adapter-owned denial response stops all action execution', async () => {
     assert.equal(app.config.fixture.executions, executions)
     assert.equal(app.config.fixture.policies, policies)
   } finally {
-    app.config.mcp.prepareRequest = prepareRequest
+    delete app.config.fixture.authOverride
   }
+})
+test('fresh invocation rechecks identity and scope before existing action policies', async () => {
+  const executions = app.config.fixture.executions
+  for (const principal of [
+    { subject: 'b', scopes: ['records:read'] },
+    { subject: 'a', scopes: [] },
+  ]) {
+    app.config.fixture.changePrincipal = principal
+    try {
+      await using('a', async (c) =>
+        assert.equal(
+          (await c.callTool({ name: 'read_record', arguments: { id: 'a' } }))
+            .isError,
+          true,
+        ),
+      )
+    } finally {
+      delete app.config.fixture.changePrincipal
+    }
+  }
+  assert.equal(app.config.fixture.executions, executions)
 })
 test('failed authentication never creates a callable or discoverable tool surface', async () => {
   const executions = app.config.fixture.executions
@@ -541,6 +550,49 @@ test('failed authentication never creates a callable or discoverable tool surfac
   }
   assert.equal(app.config.fixture.executions, executions)
   assert.equal(app.config.fixture.policies, policies)
+})
+test('Sails action reload and route flush retain exact endpoint and authorization', async () => {
+  const oldAction = app._actions['read-record']
+  await new Promise((resolve, reject) =>
+    app.reloadActions((error) => (error ? reject(error) : resolve())),
+  )
+  assert.notEqual(app._actions['read-record'], oldAction)
+  for (let phase = 0; phase < 2; phase++) {
+    if (phase) app.router.flush()
+    await using('a', async (client) => {
+      assert.deepEqual(
+        parsed(
+          await client.callTool({
+            name: 'read_record',
+            arguments: { id: 'a' },
+          }),
+        ),
+        { id: 'a', owner: 'a', policyRan: true },
+      )
+      assert.equal(
+        (await client.callTool({ name: 'read_record', arguments: { id: 'b' } }))
+          .isError,
+        true,
+      )
+    })
+    assert.equal((await fetch(base + '/mcp/handle')).status, 404)
+    const internal = Object.keys(app.config.routes)
+      .find((key) => key.startsWith('POST /__sails_mcp_'))
+      .split(' ')[1]
+    assert.equal(
+      (
+        await fetch(base + internal, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer a' },
+        })
+      ).status,
+      404,
+    )
+    assert.equal(
+      (await fetch(base + '/browser-write', { method: 'POST' })).status,
+      403,
+    )
+  }
 })
 test('Sails shutdown aborts and closes in-flight exchanges', async () => {
   const c = await client('a')

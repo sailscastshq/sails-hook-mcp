@@ -4,16 +4,9 @@ const schemaFor = require('./lib/schema')
 const dispatch = require('./lib/dispatch')
 const abortable = require('./lib/abortable')
 const guardServer = require('./lib/guard-server')
+const policyChain = require('./lib/policies')
 
-// Virtual Sails responses do not consistently set Node's headersSent flag.
-const responded = (res) =>
-  Boolean(
-    res.headersSent ||
-      res.writableEnded ||
-      res.finished ||
-      res._virtualResponseStarted ||
-      (res._clientRes && res._clientRes.statusCode !== undefined),
-  )
+const { responded } = policyChain
 
 module.exports = function mcpHook(sails) {
   const trusted = new WeakMap()
@@ -21,6 +14,7 @@ module.exports = function mcpHook(sails) {
   const running = new Set()
   let entries,
     options,
+    policyNames,
     stopping = false
   const genericError = () => ({
     isError: true,
@@ -74,22 +68,14 @@ module.exports = function mcpHook(sails) {
         return res.status(413).end()
       let context
       try {
-        context = await abortable(
-          () =>
-            options.authenticate(req, {
-              sails,
-              signal: state.controller.signal,
-            }),
+        context = await policyChain.authenticate(
+          sails,
+          policyNames,
+          req,
+          res,
           state.controller.signal,
         )
-        if (
-          !context ||
-          typeof context.subject !== 'string' ||
-          !context.subject ||
-          !Array.isArray(context.scopes) ||
-          context.scopes.some((s) => typeof s !== 'string')
-        )
-          throw new Error('Invalid principal')
+        if (!context) return
       } catch {
         if (!state.controller.signal.aborted && !res.headersSent) {
           res.setHeader('WWW-Authenticate', policy.challenge || 'Bearer')
@@ -178,6 +164,7 @@ module.exports = function mcpHook(sails) {
                       options,
                       state.controller.signal,
                       running,
+                      req.headers.authorization,
                     )
                     return {
                       content: [{ type: 'text', text: JSON.stringify(result) }],
@@ -221,7 +208,7 @@ module.exports = function mcpHook(sails) {
         enabled: false,
         path: '/mcp',
         mount: 'route',
-        tools: [],
+        tools: {},
         allowedHosts: [],
         allowedOrigins: [],
         maxRequestBytes: 65536,
@@ -240,20 +227,32 @@ module.exports = function mcpHook(sails) {
         sails.config.routes[`POST ${tool.internalPath}`] = {
           csrf: false,
           target: [
-          async function mcpInvocationOnly(req, res, next) {
-            const context = trusted.get(req.__sailsMcpInvocation)
-            if (!context) return res.status(404).end()
-            try {
-              req.mcpSignal = context.signal
-              await options.prepareRequest(req, res, context, tool.action)
-              if (responded(res)) return
-              if (context.signal.aborted) return res.status(503).end()
-              next()
-            } catch {
-              if (!responded(res)) res.status(403).end()
-            }
-          },
-          { action: tool.action },
+            async function mcpInvocationOnly(req, res, next) {
+              const context = trusted.get(req.__sailsMcpInvocation)
+              if (!context) return res.status(404).end()
+              try {
+                req.mcpSignal = context.signal
+                const verified = await policyChain.authenticate(
+                  sails,
+                  policyNames,
+                  req,
+                  res,
+                  context.signal,
+                )
+                if (responded(res)) return
+                if (
+                  !verified ||
+                  verified.subject !== context.subject ||
+                  !tool.scopes.every((scope) => verified.scopes.includes(scope))
+                )
+                  return res.status(403).end()
+                if (context.signal.aborted) return res.status(503).end()
+                next()
+              } catch {
+                if (!responded(res)) res.status(403).end()
+              }
+            },
+            { action: tool.action },
           ],
         }
       }
@@ -277,7 +276,17 @@ module.exports = function mcpHook(sails) {
           state.handler?.close().catch(() => {})
         }
       })
-      done()
+      if (!options.enabled) return done()
+      if (!sails.hooks.policies)
+        return done(new Error('MCP requires the Sails policies hook'))
+      sails.after('hook:policies:loaded', () => {
+        try {
+          policyNames = policyChain.resolve(sails)
+          done()
+        } catch (error) {
+          done(error)
+        }
+      })
     },
   }
 }
