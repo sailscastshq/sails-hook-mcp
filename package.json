@@ -1,11 +1,13 @@
 {
   "name": "sails-hook-mcp",
   "version": "0.0.0",
-  "description": "Placeholder for a future MCP server hook for Sails. No MCP functionality is implemented.",
+  "description": "Authenticated MCP Streamable HTTP for Sails.js, with explicit action tools or an application-owned server factory.",
   "main": "index.js",
   "files": [
     "index.js",
+    "lib",
     "README.md",
+    "docs",
     "LICENSE"
   ],
   "keywords": [
@@ -22,5 +24,19 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@modelcontextprotocol/node": "2.1.2"
+  },
+  "devDependencies": {
+    "sails": "1.5.18",
+    "@modelcontextprotocol/client": "2.4.0"
   }
 }

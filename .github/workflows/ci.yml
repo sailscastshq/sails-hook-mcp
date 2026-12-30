@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, 'feat/**']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.12.0', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - name: Check packaged surface
+        run: |
+          npm pack --dry-run --ignore-scripts --json > /tmp/sails-mcp-pack.json
+          node -e 'const p=require("/tmp/sails-mcp-pack.json")[0];const files=p.files.map(f=>f.path);if(p.name!=="sails-hook-mcp"||!files.includes("index.js")||!files.includes("lib/guard-server.js")||files.some(f=>f.startsWith("test/")||f.includes("node_modules/")))process.exit(1);console.log("Package surface verified")'
