@@ -1,6 +1,6 @@
 {
   "name": "sails-hook-mcp",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "description": "Authenticated MCP Streamable HTTP for Sails.js, with explicit action tools or an application-owned server factory.",
   "main": "index.js",
   "files": [
